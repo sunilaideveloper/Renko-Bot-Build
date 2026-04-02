@@ -253,6 +253,44 @@ def build_system_status() -> SystemStatus:
     )
 
 
+def build_demo_renko_directions(num_bricks: int = 36) -> List[int]:
+    """
+    Build a readable demo direction sequence.
+
+    WHY THIS EXISTS
+    ---------------
+    We want the lesson chart to show:
+    - continuation
+    - reversal
+    - continuation after reversal
+
+    A static direction sequence is fine for teaching so long as the
+    actual brick construction is done properly.
+    """
+    base_sequence = [
+        1, 1, 1, 1,
+        -1, -1, -1,
+        1, 1, 1, 1,
+        -1, -1,
+        1, 1, 1, 1, 1,
+        -1, -1, -1,
+        1, 1, 1,
+        -1, -1,
+        1, 1, 1, 1,
+        -1, -1,
+        1, 1, 1
+    ]
+
+    if len(base_sequence) >= num_bricks:
+        return base_sequence[:num_bricks]
+
+    out = []
+    while len(out) < num_bricks:
+        out.extend(base_sequence)
+
+    return out[:num_bricks]
+
+
 def build_brick_dataframe(num_bricks: int = 36) -> pd.DataFrame:
     """
     Build a small brick-history dataframe for the Renko / brick view.
@@ -263,40 +301,107 @@ def build_brick_dataframe(num_bricks: int = 36) -> pd.DataFrame:
     A brick chart is a direct way to do that.
 
     We intentionally keep this clean and lightweight for Lesson 2.
+
+    IMPORTANT VISUAL RULE
+    ---------------------
+    These bricks are built using actual Renko-style body construction:
+    - continuation bricks open from the prior close
+    - reversal bricks do NOT just sit directly next to the prior brick
+    - reversal uses a 2-brick move threshold in construction logic
+    - this creates the expected diagonal / 45-degree Renko look
     """
     base_time = datetime.now(timezone.utc) - timedelta(minutes=num_bricks)
-    price = 5296.0
     brick_size = 6.0
+    reversal_bricks = 2
+    start_price = 5296.0
+
+    directions = build_demo_renko_directions(num_bricks=num_bricks)
+
     rows = []
-    direction = 1
 
-    for i in range(num_bricks):
-        # Create a simple alternating/trending brick sequence so the
-        # chart is readable in the lesson.
-        if i in (4, 5, 6, 12, 13, 20, 21, 22, 29, 30):
-            direction = -1
-        elif i in (0, 1, 2, 3, 7, 8, 9, 10, 11, 15, 16, 17, 18, 24, 25, 26, 31, 32, 33, 34, 35):
-            direction = 1
+    prev_close = start_price
+    prev_direction = None
 
-        open_price = price
-        close_price = price + (brick_size * direction)
-        high_price = max(open_price, close_price)
-        low_price = min(open_price, close_price)
+    for i, direction in enumerate(directions):
+        if i == 0:
+            open_price = start_price
+            close_price = open_price + (brick_size * direction)
+        else:
+            if direction == prev_direction:
+                # ----------------------------------------------------
+                # CONTINUATION CONSTRUCTION
+                # ----------------------------------------------------
+                # New brick starts from the previous close and moves one
+                # full brick in the same direction.
+                # ----------------------------------------------------
+                open_price = prev_close
+                close_price = open_price + (brick_size * direction)
+            else:
+                # ----------------------------------------------------
+                # REVERSAL CONSTRUCTION
+                # ----------------------------------------------------
+                # A Renko reversal is not just "flip direction and draw
+                # the next brick from the same close".
+                #
+                # With a 2-brick reversal requirement:
+                # - the first reversal brick effectively opens one brick
+                #   back from the prior close
+                # - and closes one more brick beyond that
+                #
+                # This creates the expected diagonal offset and avoids
+                # fake side-by-side bars pretending to be Renko.
+                # ----------------------------------------------------
+                open_price = prev_close + (brick_size * direction)
+                close_price = open_price + (brick_size * direction)
+
+            high_price = max(open_price, close_price)
+            low_price = min(open_price, close_price)
+
+        if i == 0:
+            high_price = max(open_price, close_price)
+            low_price = min(open_price, close_price)
 
         rows.append(
             {
                 "brick_index": i,
                 "timestamp_utc": (base_time + timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M:%S"),
-                "open": open_price,
-                "close": close_price,
-                "high": high_price,
-                "low": low_price,
-                "direction": "UP" if direction > 0 else "DOWN"
+                "open": float(open_price),
+                "close": float(close_price),
+                "high": float(high_price),
+                "low": float(low_price),
+                "direction": "UP" if direction > 0 else "DOWN",
             }
         )
-        price = close_price
 
-    return pd.DataFrame(rows)
+        prev_close = close_price
+        prev_direction = direction
+
+    df = pd.DataFrame(rows)
+
+    # --------------------------------------------------------
+    # Explicit body fields
+    # --------------------------------------------------------
+    # WHY THIS EXISTS
+    # ---------------
+    # For Renko, the body is the important visual object.
+    # We explicitly define body bounds for robust Altair drawing.
+    # --------------------------------------------------------
+    df["body_low"] = df[["open", "close"]].min(axis=1)
+    df["body_high"] = df[["open", "close"]].max(axis=1)
+
+    # --------------------------------------------------------
+    # Explicit x spans
+    # --------------------------------------------------------
+    # WHY THIS EXISTS
+    # ---------------
+    # Using x/x2 with mark_rect is more reliable than trying to fake
+    # bricks with mark_bar from low to high.
+    # --------------------------------------------------------
+    df["x_left"] = df["brick_index"].astype(float)
+    df["x_right"] = df["brick_index"].astype(float) + 0.92
+    df["x_mid"] = (df["x_left"] + df["x_right"]) / 2.0
+
+    return df
 
 
 def build_signal_feed() -> pd.DataFrame:
@@ -536,35 +641,127 @@ def render_brick_view(bricks_df: pd.DataFrame) -> None:
     The dashboard should show the structural market picture that the
     bot is actually responding to.
 
-    We use a very clean bar-style chart here for lesson clarity.
+    We use a clean Renko-body rendering here rather than trying to
+    fake bricks with standard vertical bars.
+
+    IMPORTANT FIX
+    -------------
+    The original version came back looking empty because the chart
+    construction was weak for what we are actually trying to display.
+
+    This version fixes that by:
+    - drawing explicit brick rectangles
+    - using body_low / body_high directly
+    - forcing a non-zero y-scale
+    - using quantitative x / x2 spans
+    - coloring UP green and DOWN red
     """
     st.subheader("Renko / Brick View")
 
-    # Create midpoint and color fields for simple readable visual encoding.
-    plot_df = bricks_df.copy()
-    plot_df["mid"] = (plot_df["open"] + plot_df["close"]) / 2
-    plot_df["bar_height"] = (plot_df["close"] - plot_df["open"]).abs()
-    plot_df["color_bucket"] = plot_df["direction"]
+    if bricks_df.empty:
+        st.warning("Brick dataframe is empty, so there is nothing to render.")
+        return
 
-    chart = (
+    plot_df = bricks_df.copy()
+
+    price_min = float(plot_df["body_low"].min())
+    price_max = float(plot_df["body_high"].max())
+    price_padding = max((price_max - price_min) * 0.12, 6.0)
+
+    y_min = price_min - price_padding
+    y_max = price_max + price_padding
+
+    # --------------------------------------------------------
+    # BRICK BODY LAYER
+    # --------------------------------------------------------
+    # WHY THIS EXISTS
+    # ---------------
+    # This is the actual Renko brick object.
+    # Each brick is a rectangle with:
+    # - x / x2 span
+    # - body_low / body_high
+    # - explicit UP / DOWN color
+    # --------------------------------------------------------
+    brick_bodies = (
         alt.Chart(plot_df)
-        .mark_bar(size=14)
+        .mark_rect(stroke="black", strokeWidth=0.6)
         .encode(
-            x=alt.X("brick_index:O", title="Brick Index"),
-            y=alt.Y("low:Q", title="Price"),
-            y2="high:Q",
-            color=alt.Color("color_bucket:N", title="Direction"),
+            x=alt.X(
+                "x_left:Q",
+                title="Brick Index",
+                scale=alt.Scale(
+                    domain=[-0.25, float(plot_df["x_right"].max()) + 0.25],
+                    nice=False,
+                    zero=False
+                ),
+                axis=alt.Axis(
+                    tickMinStep=1,
+                    labelOverlap=False
+                )
+            ),
+            x2="x_right:Q",
+            y=alt.Y(
+                "body_low:Q",
+                title="Price",
+                scale=alt.Scale(
+                    domain=[y_min, y_max],
+                    zero=False,
+                    nice=False
+                )
+            ),
+            y2="body_high:Q",
+            color=alt.Color(
+                "direction:N",
+                title="Direction",
+                scale=alt.Scale(
+                    domain=["DOWN", "UP"],
+                    range=["#d62728", "#2ca02c"]
+                )
+            ),
             tooltip=[
-                "timestamp_utc",
-                "open",
-                "close",
-                "direction"
+                alt.Tooltip("brick_index:Q", title="Brick", format=".0f"),
+                alt.Tooltip("timestamp_utc:N", title="Time"),
+                alt.Tooltip("open:Q", title="Open", format=".2f"),
+                alt.Tooltip("close:Q", title="Close", format=".2f"),
+                alt.Tooltip("direction:N", title="Direction"),
             ]
         )
         .properties(height=320)
     )
 
-    st.altair_chart(chart, width="stretch")
+    # --------------------------------------------------------
+    # OPTIONAL CONNECTOR LAYER
+    # --------------------------------------------------------
+    # WHY THIS EXISTS
+    # ---------------
+    # This lightly reinforces the diagonal progression between brick
+    # centers so the Renko stepping structure reads more clearly.
+    # It is subtle and does not replace the brick bodies.
+    # --------------------------------------------------------
+    plot_df["center_price"] = (plot_df["body_low"] + plot_df["body_high"]) / 2.0
+
+    connector = (
+        alt.Chart(plot_df)
+        .mark_line(color="#666666", strokeWidth=1, opacity=0.30)
+        .encode(
+            x=alt.X("x_mid:Q"),
+            y=alt.Y(
+                "center_price:Q",
+                scale=alt.Scale(
+                    domain=[y_min, y_max],
+                    zero=False,
+                    nice=False
+                )
+            )
+        )
+    )
+
+    chart = (connector + brick_bodies).resolve_scale(
+        y="shared",
+        x="shared"
+    )
+
+    st.altair_chart(chart, use_container_width=True)
 
     latest = bricks_df.iloc[-1]
     st.write(
@@ -584,7 +781,7 @@ def render_signal_feed(signal_df: pd.DataFrame) -> None:
     see current intent, not just completed trades.
     """
     st.subheader("Signal Feed")
-    st.dataframe(signal_df, width="stretch", height=220)
+    st.dataframe(signal_df, use_container_width=True, height=220)
 
 
 def render_position_and_pnl(position_df: pd.DataFrame, pnl: PnLSummary) -> None:
@@ -602,7 +799,7 @@ def render_position_and_pnl(position_df: pd.DataFrame, pnl: PnLSummary) -> None:
 
     with left:
         st.subheader("Position View")
-        st.dataframe(position_df, width="stretch", height=160)
+        st.dataframe(position_df, use_container_width=True, height=160)
 
     with right:
         st.subheader("P&L")
@@ -650,7 +847,7 @@ def render_trade_log(trade_log_df: pd.DataFrame) -> None:
     separate audit page during normal use.
     """
     st.subheader("Trade Log")
-    st.dataframe(trade_log_df, width="stretch", height=220)
+    st.dataframe(trade_log_df, use_container_width=True, height=220)
 
 
 def render_inclusion_rules(rules_df: pd.DataFrame) -> None:
@@ -670,7 +867,7 @@ def render_inclusion_rules(rules_df: pd.DataFrame) -> None:
         and whether intervention is needed **right now**.
         """
     )
-    st.dataframe(rules_df, width="stretch", height=290)
+    st.dataframe(rules_df, use_container_width=True, height=290)
 
 
 # ============================================================
