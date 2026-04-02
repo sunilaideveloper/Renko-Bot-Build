@@ -73,7 +73,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Optional
+from typing import List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -194,7 +194,7 @@ def build_alert_rows() -> List[AlertRow]:
             title="Daily Loss Constraint Near Trigger",
             message="Session drawdown is close to the configured daily loss threshold.",
             related_layer="Risk",
-            action_needed="Operator should review whether further action remains appropriate."
+            action_needed="Operator should review whether further action remains appropriate.",
         ),
         AlertRow(
             alert_id="ALT-6002",
@@ -203,7 +203,7 @@ def build_alert_rows() -> List[AlertRow]:
             title="Feed Heartbeat Slowed",
             message="Feed heartbeat briefly slowed but recovered before execution was paused.",
             related_layer="Data / Execution",
-            action_needed="Monitor if the condition repeats."
+            action_needed="Monitor if the condition repeats.",
         ),
         AlertRow(
             alert_id="ALT-6003",
@@ -212,7 +212,7 @@ def build_alert_rows() -> List[AlertRow]:
             title="Recent Order Filled",
             message="Latest paper order filled and position state was updated.",
             related_layer="Execution",
-            action_needed="No immediate action required."
+            action_needed="No immediate action required.",
         ),
     ]
 
@@ -228,7 +228,7 @@ def build_event_rows() -> List[EventRow]:
             severity="INFO",
             title="Long Trigger Emitted",
             message="Reference strategy emitted LONG_TRIGGERED after trend and momentum alignment.",
-            consequence="Decision passed into risk layer."
+            consequence="Decision passed into risk layer.",
         ),
         EventRow(
             event_id="EV-6102",
@@ -237,7 +237,7 @@ def build_event_rows() -> List[EventRow]:
             severity="INFO",
             title="Risk Approved",
             message="Requested size accepted without clipping.",
-            consequence="Execution was allowed to proceed."
+            consequence="Execution was allowed to proceed.",
         ),
         EventRow(
             event_id="EV-6103",
@@ -246,7 +246,7 @@ def build_event_rows() -> List[EventRow]:
             severity="INFO",
             title="Paper Order Filled",
             message="Order moved through submission and fill state cleanly.",
-            consequence="Position and P&L state updated."
+            consequence="Position and P&L state updated.",
         ),
         EventRow(
             event_id="EV-6104",
@@ -255,7 +255,7 @@ def build_event_rows() -> List[EventRow]:
             severity="WARNING",
             title="Heartbeat Delay",
             message="Data heartbeat delay approached stale threshold.",
-            consequence="No pause triggered, but condition was logged for operator review."
+            consequence="No pause triggered, but condition was logged for operator review.",
         ),
         EventRow(
             event_id="EV-6105",
@@ -264,7 +264,7 @@ def build_event_rows() -> List[EventRow]:
             severity="CRITICAL",
             title="Risk Pressure Elevated",
             message="Daily loss usage increased materially during the session.",
-            consequence="Further signal approvals may soon be constrained."
+            consequence="Further signal approvals may soon be constrained.",
         ),
     ]
 
@@ -274,27 +274,27 @@ def build_usability_rules() -> List[UsabilityRule]:
         UsabilityRule(
             rule_name="One primary reading path",
             why_it_exists="The operator should know where to start reading the screen.",
-            what_problem_it_prevents="Stops the dashboard feeling visually chaotic."
+            what_problem_it_prevents="Stops the dashboard feeling visually chaotic.",
         ),
         UsabilityRule(
             rule_name="High severity first",
             why_it_exists="Critical items need stronger visibility than normal info rows.",
-            what_problem_it_prevents="Stops urgent issues being buried in noise."
+            what_problem_it_prevents="Stops urgent issues being buried in noise.",
         ),
         UsabilityRule(
             rule_name="Detail on demand",
             why_it_exists="Important detail should be available without filling the whole screen all the time.",
-            what_problem_it_prevents="Stops the interface becoming bloated."
+            what_problem_it_prevents="Stops the interface becoming bloated.",
         ),
         UsabilityRule(
             rule_name="Link events to deeper inspection",
             why_it_exists="The operator should move quickly from summary to detail.",
-            what_problem_it_prevents="Stops event review becoming a manual hunt."
+            what_problem_it_prevents="Stops event review becoming a manual hunt.",
         ),
         UsabilityRule(
             rule_name="Premium through clarity",
             why_it_exists="A serious dashboard should feel clean and deliberate.",
-            what_problem_it_prevents="Stops style from overriding operational clarity."
+            what_problem_it_prevents="Stops style from overriding operational clarity.",
         ),
     ]
 
@@ -304,6 +304,19 @@ def build_usability_rules() -> List[UsabilityRule]:
 # ============================================================
 # We use query params so event detail can be linkable.
 # This is one of the lesson's core requirements.
+#
+# IMPORTANT FIX
+# -------------
+# The original version rendered markdown links like:
+#   (?event_id=EV-6101)
+#
+# In practice, that behaves like navigation rather than a reliable
+# in-app selection control.
+#
+# The fix below uses Streamlit's supported query param API directly:
+# - read selected event from st.query_params
+# - write selected event into st.query_params on click
+# - rerun the app so the detail panel updates immediately
 # ============================================================
 
 def get_selected_event_id() -> Optional[str]:
@@ -313,13 +326,51 @@ def get_selected_event_id() -> Optional[str]:
     WHY THIS EXISTS
     ---------------
     Linkable event views work best when a specific event can be
-    opened directly from a summary link.
+    opened directly from a summary link or restored from the URL.
     """
     value = st.query_params.get("event_id", None)
 
     if isinstance(value, list):
         return value[0] if value else None
-    return value
+
+    if value is None or str(value).strip() == "":
+        return None
+
+    return str(value)
+
+
+def set_selected_event_id(event_id: str) -> None:
+    """
+    Write the selected event id into the URL state.
+
+    WHY THIS EXISTS
+    ---------------
+    This keeps the lesson's 'linkable event view' idea intact while
+    making the interaction behave like a proper in-app drill-down.
+    """
+    st.query_params["event_id"] = str(event_id)
+    st.rerun()
+
+
+def clear_selected_event_id() -> None:
+    """
+    Remove the selected event id from the URL state.
+
+    WHY THIS EXISTS
+    ---------------
+    The operator should be able to return the detail panel to its
+    neutral state without refreshing the whole app manually.
+    """
+    params = dict(st.query_params)
+
+    if "event_id" in params:
+        params.pop("event_id", None)
+        st.query_params.clear()
+
+        if params:
+            st.query_params.from_dict(params)
+
+        st.rerun()
 
 
 # ============================================================
@@ -379,14 +430,20 @@ def render_alert_rail(alerts: List[AlertRow]) -> None:
             st.info(body)
 
 
-def render_recent_events(events_df: pd.DataFrame) -> None:
+def render_recent_events(events_df: pd.DataFrame, selected_event_id: Optional[str]) -> None:
     """
-    Render the recent event list with linkable ids.
+    Render the recent event list with truly clickable event ids.
 
     WHY THIS EXISTS
     ---------------
     Linkable event views let the operator move from summary to detail
     quickly, rather than manually hunting through history.
+
+    IMPORTANT FIX
+    -------------
+    The event ids are now real Streamlit buttons.
+    Clicking one updates st.query_params['event_id'] and reruns
+    the app, which means the detail panel below actually changes.
     """
     st.subheader("Recent Event Views")
 
@@ -396,17 +453,42 @@ def render_recent_events(events_df: pd.DataFrame) -> None:
         """
     )
 
+    header_cols = st.columns([1.1, 2.0, 1.0, 2.4, 1.5, 1.0])
+    header_cols[0].markdown("**Event ID**")
+    header_cols[1].markdown("**Time**")
+    header_cols[2].markdown("**Severity**")
+    header_cols[3].markdown("**Title**")
+    header_cols[4].markdown("**Layer**")
+    header_cols[5].markdown("**State**")
+
     for _, row in events_df.iterrows():
-        st.markdown(
-            f"- [{row['event_id']}](?event_id={row['event_id']}) | "
-            f"{row['timestamp_utc']} | "
-            f"**{row['severity']}** | "
-            f"{row['title']} | "
-            f"{row['layer']}"
-        )
+        is_selected = row["event_id"] == selected_event_id
+
+        c1, c2, c3, c4, c5, c6 = st.columns([1.1, 2.0, 1.0, 2.4, 1.5, 1.0])
+
+        if c1.button(
+            row["event_id"],
+            key=f"event_select_{row['event_id']}",
+            use_container_width=True,
+        ):
+            set_selected_event_id(str(row["event_id"]))
+
+        c2.write(row["timestamp_utc"])
+        c3.write(row["severity"])
+        c4.write(row["title"])
+        c5.write(row["layer"])
+        c6.write("SELECTED" if is_selected else "")
 
     st.markdown("**Compact Event Summary Table**")
-    st.dataframe(events_df, width="stretch", height=220)
+    events_display_df = events_df.copy()
+    events_display_df.insert(
+        0,
+        "selected",
+        events_display_df["event_id"].apply(
+            lambda x: "YES" if x == selected_event_id else ""
+        ),
+    )
+    st.dataframe(events_display_df, width="stretch", height=220)
 
 
 def render_event_detail(events_df: pd.DataFrame, selected_event_id: Optional[str]) -> None:
@@ -421,13 +503,18 @@ def render_event_detail(events_df: pd.DataFrame, selected_event_id: Optional[str
     st.subheader("Linkable Event Detail")
 
     if not selected_event_id:
-        st.write("No event selected. Use an event id link above to open one.")
+        st.write("No event selected. Use an event id button above to open one.")
         return
 
     matched = events_df[events_df["event_id"] == selected_event_id]
 
     if matched.empty:
         st.write(f"No event found for event_id = {selected_event_id}")
+
+        c1, _ = st.columns([1, 6])
+        with c1:
+            if st.button("Clear Selection", key="clear_missing_event"):
+                clear_selected_event_id()
         return
 
     row = matched.iloc[0]
@@ -441,6 +528,16 @@ def render_event_detail(events_df: pd.DataFrame, selected_event_id: Optional[str
     st.write(f"**Title**: {row['title']}")
     st.write(f"**Message**: {row['message']}")
     st.write(f"**Consequence**: {row['consequence']}")
+
+    action_cols = st.columns([1.2, 4.8])
+    with action_cols[0]:
+        if st.button("Clear Selection", key="clear_selected_event"):
+            clear_selected_event_id()
+
+    with action_cols[1]:
+        st.caption(
+            f"Direct state is stored in the URL query param: ?event_id={row['event_id']}"
+        )
 
     st.caption(
         "This is the point of linkable event views: summary first, detail on demand."
@@ -492,7 +589,7 @@ def render_hierarchy_note() -> None:
 def main() -> None:
     st.set_page_config(
         page_title="Module 8 - Lesson 6 - Usability Without UI Bloat",
-        layout="wide"
+        layout="wide",
     )
 
     st.title("Module 8 - Lesson 6 - Improve Usability Without UI Bloat")
@@ -532,7 +629,7 @@ def main() -> None:
     with left:
         render_hierarchy_note()
         st.divider()
-        render_recent_events(events_df)
+        render_recent_events(events_df, selected_event_id)
         st.divider()
         render_event_detail(events_df, selected_event_id)
 
